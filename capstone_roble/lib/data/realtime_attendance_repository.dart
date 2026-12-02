@@ -1,40 +1,45 @@
+import 'dart:async';
 import 'package:firebase_database/firebase_database.dart';
 import '../models/sessions.dart';
 import 'attendance_repository.dart';
 
-final RegExp _invalidKeyChars = RegExp(r'[.#$\[\]/]');
-
-String safeKey(String value) => value.replaceAll(_invalidKeyChars, '_');
-
 class RealtimeAttendanceRepository implements AttendanceRepository {
-  DatabaseReference get _root => FirebaseDatabase.instance.ref();
-  DatabaseReference get _sessionsRef => _root.child('sessions');
-  DatabaseReference get _attendeesRef => _root.child('attendees');
+  DatabaseReference get _sessions =>
+      FirebaseDatabase.instance.ref('sessions');
 
-  DateTime _toDate(Object? value) {
-    final millis = value is num ? value.toInt() : 0;
-    return DateTime.fromMillisecondsSinceEpoch(millis);
+  String _key(String studentId) =>
+      studentId.replaceAll(RegExp(r'[.#$\[\]/]'), '_');
+
+  Session _toSession(String id, Map data) {
+    return Session(
+      id: id,
+      title: (data['title'] ?? '') as String,
+      createdAt: DateTime.fromMillisecondsSinceEpoch(
+        (data['createdAt'] ?? 0) as int,
+      ),
+      isOpen: (data['isOpen'] ?? true) as bool,
+    );
+  }
+
+  Attendee _toAttendee(String key, Map data) {
+    return Attendee(
+      studentId: (data['studentId'] ?? key) as String,
+      name: (data['name'] ?? '') as String,
+      scannedAt: DateTime.fromMillisecondsSinceEpoch(
+        (data['scannedAt'] ?? 0) as int,
+      ),
+    );
   }
 
   @override
   Stream<List<Session>> watchSessions() {
-    return _sessionsRef.onValue.map((event) {
+    return _sessions.onValue.map((event) {
       final value = event.snapshot.value;
+      if (value is! Map) return <Session>[];
       final list = <Session>[];
-      if (value is Map) {
-        value.forEach((key, data) {
-          if (data is Map) {
-            list.add(
-              Session(
-                id: key.toString(),
-                title: (data['title'] ?? '').toString(),
-                createdAt: _toDate(data['createdAt']),
-                isOpen: data['isOpen'] != false,
-              ),
-            );
-          }
-        });
-      }
+      value.forEach((key, data) {
+        if (data is Map) list.add(_toSession(key as String, data));
+      });
       list.sort((a, b) => b.createdAt.compareTo(a.createdAt));
       return list;
     });
@@ -42,22 +47,13 @@ class RealtimeAttendanceRepository implements AttendanceRepository {
 
   @override
   Stream<List<Attendee>> watchAttendees(String sessionId) {
-    return _attendeesRef.child(safeKey(sessionId)).onValue.map((event) {
+    return _sessions.child(sessionId).child('attendees').onValue.map((event) {
       final value = event.snapshot.value;
+      if (value is! Map) return <Attendee>[];
       final list = <Attendee>[];
-      if (value is Map) {
-        value.forEach((key, data) {
-          if (data is Map) {
-            list.add(
-              Attendee(
-                studentId: (data['studentId'] ?? key).toString(),
-                name: (data['name'] ?? '').toString(),
-                scannedAt: _toDate(data['scannedAt']),
-              ),
-            );
-          }
-        });
-      }
+      value.forEach((key, data) {
+        if (data is Map) list.add(_toAttendee(key as String, data));
+      });
       list.sort((a, b) => a.scannedAt.compareTo(b.scannedAt));
       return list;
     });
@@ -65,7 +61,7 @@ class RealtimeAttendanceRepository implements AttendanceRepository {
 
   @override
   Future<Session> createSession(String title) async {
-    final ref = _sessionsRef.push();
+    final ref = _sessions.push();
     final now = DateTime.now();
     await ref.set({
       'title': title,
@@ -76,47 +72,44 @@ class RealtimeAttendanceRepository implements AttendanceRepository {
   }
 
   @override
-  Future<void> renameSession(String sessionId, String title) {
-    return _sessionsRef.child(safeKey(sessionId)).update({'title': title});
+  Future<void> renameSession(String sessionId, String title) async {
+    await _sessions.child(sessionId).update({'title': title});
   }
 
   @override
-  Future<void> closeSession(String sessionId) {
-    return _sessionsRef.child(safeKey(sessionId)).update({'isOpen': false});
+  Future<void> closeSession(String sessionId) async {
+    await _sessions.child(sessionId).update({'isOpen': false});
   }
 
   @override
-  Future<void> reopenSession(String sessionId) {
-    return _sessionsRef.child(safeKey(sessionId)).update({'isOpen': true});
+  Future<void> reopenSession(String sessionId) async {
+    await _sessions.child(sessionId).update({'isOpen': true});
   }
 
   @override
   Future<void> deleteSession(String sessionId) async {
-    final key = safeKey(sessionId);
-    await _attendeesRef.child(key).remove();
-    await _sessionsRef.child(key).remove();
+    await _sessions.child(sessionId).remove();
   }
 
   @override
   Future<void> markPresent(String sessionId, Attendee attendee) async {
-    if (sessionId.isEmpty || _invalidKeyChars.hasMatch(sessionId)) {
-      throw const AttendanceException('Unknown session. Is this the right code?');
-    }
-    final sessionSnap = await _sessionsRef.child(sessionId).get();
+    final sessionSnap = await _sessions.child(sessionId).get();
     if (!sessionSnap.exists || sessionSnap.value is! Map) {
-      throw const AttendanceException('Unknown session. Is this the right code?');
+      throw const AttendanceException('Unknown session. Is this the right QR?');
     }
     final data = sessionSnap.value as Map;
-    if (data['isOpen'] == false) {
+    if ((data['isOpen'] ?? true) == false) {
       throw const AttendanceException('This session is already closed.');
     }
-    final studentRef =
-        _attendeesRef.child(sessionId).child(safeKey(attendee.studentId));
-    final existing = await studentRef.get();
+    final ref = _sessions
+        .child(sessionId)
+        .child('attendees')
+        .child(_key(attendee.studentId));
+    final existing = await ref.get();
     if (existing.exists) {
       throw const AttendanceException('You are already marked present.');
     }
-    await studentRef.set({
+    await ref.set({
       'studentId': attendee.studentId,
       'name': attendee.name,
       'scannedAt': attendee.scannedAt.millisecondsSinceEpoch,
@@ -124,10 +117,11 @@ class RealtimeAttendanceRepository implements AttendanceRepository {
   }
 
   @override
-  Future<void> removeAttendee(String sessionId, String studentId) {
-    return _attendeesRef
-        .child(safeKey(sessionId))
-        .child(safeKey(studentId))
+  Future<void> removeAttendee(String sessionId, String studentId) async {
+    await _sessions
+        .child(sessionId)
+        .child('attendees')
+        .child(_key(studentId))
         .remove();
   }
 }
