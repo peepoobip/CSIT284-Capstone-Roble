@@ -11,9 +11,9 @@ class Session {
     this.isOpen = true,
   });
 
-  Session copyWith({bool? isOpen}) => Session(
+  Session copyWith({String? title, bool? isOpen}) => Session(
         id: id,
-        title: title,
+        title: title ?? this.title,
         createdAt: createdAt,
         isOpen: isOpen ?? this.isOpen,
       );

@@ -1,6 +1,6 @@
 import 'dart:async';
 import '../models/sessions.dart';
-import 'firestore_attendance_repository.dart';
+import 'realtime_attendance_repository.dart';
 
 class AttendanceException implements Exception {
   final String message;
@@ -11,8 +11,12 @@ abstract class AttendanceRepository {
   Stream<List<Session>> watchSessions();
   Stream<List<Attendee>> watchAttendees(String sessionId);
   Future<Session> createSession(String title);
+  Future<void> renameSession(String sessionId, String title);
   Future<void> closeSession(String sessionId);
+  Future<void> reopenSession(String sessionId);
+  Future<void> deleteSession(String sessionId);
   Future<void> markPresent(String sessionId, Attendee attendee);
+  Future<void> removeAttendee(String sessionId, String studentId);
 }
 
 class InMemoryAttendanceRepository implements AttendanceRepository {
@@ -52,10 +56,33 @@ class InMemoryAttendanceRepository implements AttendanceRepository {
   }
 
   @override
+  Future<void> renameSession(String sessionId, String title) async {
+    final i = _sessions.indexWhere((s) => s.id == sessionId);
+    if (i == -1) return;
+    _sessions[i] = _sessions[i].copyWith(title: title);
+    _changes.add(null);
+  }
+
+  @override
   Future<void> closeSession(String sessionId) async {
     final i = _sessions.indexWhere((s) => s.id == sessionId);
     if (i == -1) return;
     _sessions[i] = _sessions[i].copyWith(isOpen: false);
+    _changes.add(null);
+  }
+
+  @override
+  Future<void> reopenSession(String sessionId) async {
+    final i = _sessions.indexWhere((s) => s.id == sessionId);
+    if (i == -1) return;
+    _sessions[i] = _sessions[i].copyWith(isOpen: true);
+    _changes.add(null);
+  }
+
+  @override
+  Future<void> deleteSession(String sessionId) async {
+    _sessions.removeWhere((s) => s.id == sessionId);
+    _attendees.remove(sessionId);
     _changes.add(null);
   }
 
@@ -74,6 +101,12 @@ class InMemoryAttendanceRepository implements AttendanceRepository {
     _attendees[sessionId]![attendee.studentId] = attendee;
     _changes.add(null);
   }
+
+  @override
+  Future<void> removeAttendee(String sessionId, String studentId) async {
+    _attendees[sessionId]?.remove(studentId);
+    _changes.add(null);
+  }
 }
 
-final AttendanceRepository repository = FirestoreAttendanceRepository();  
+final AttendanceRepository repository = RealtimeAttendanceRepository();

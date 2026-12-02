@@ -1,5 +1,6 @@
 import 'package:capstone_roble/models/sessions.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import '../data/attendance_repository.dart';
 import '../format.dart';
@@ -33,6 +34,50 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
     );
   }
 
+  Future<void> _copyCode(String code) async {
+    await Clipboard.setData(ClipboardData(text: code));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        behavior: SnackBarBehavior.floating,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        content: const Text('Session code copied'),
+      ),
+    );
+  }
+
+  Future<void> _rename(Session session) async {
+    final controller = TextEditingController(text: session.title);
+    final title = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Rename session'),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          textCapitalization: TextCapitalization.sentences,
+          decoration: InputDecoration(
+            border: OutlineInputBorder(borderRadius: BorderRadius.circular(16)),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(minimumSize: const Size(96, 44)),
+            onPressed: () => Navigator.pop(ctx, controller.text.trim()),
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+    if (title != null && title.isNotEmpty && title != session.title) {
+      await repository.renameSession(widget.sessionId, title);
+    }
+  }
+
   Future<void> _confirmClose() async {
     final ok = await showDialog<bool>(
       context: context,
@@ -60,6 +105,36 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
     }
   }
 
+  Future<void> _confirmDelete() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Delete session?'),
+        content: const Text(
+          'This removes the session and its whole attendance list.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              minimumSize: const Size(96, 44),
+              backgroundColor: Colors.red,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) {
+      await repository.deleteSession(widget.sessionId);
+      if (mounted) Navigator.pop(context);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return StreamBuilder<List<Session>>(
@@ -72,11 +147,11 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
         final session = matches.first;
 
         return Scaffold(
-          bottomNavigationBar: session.isOpen
-              ? SafeArea(
-                  child: Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: Row(
+          bottomNavigationBar: SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: session.isOpen
+                  ? Row(
                       children: [
                         Expanded(
                           child: OutlinedButton.icon(
@@ -103,10 +178,21 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
                           ),
                         ),
                       ],
+                    )
+                  : FilledButton.icon(
+                      onPressed: () =>
+                          repository.reopenSession(widget.sessionId),
+                      icon: const Icon(Icons.lock_open_rounded),
+                      label: const Text('Reopen session'),
+                      style: FilledButton.styleFrom(
+                        minimumSize: const Size.fromHeight(56),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(16),
+                        ),
+                      ),
                     ),
-                  ),
-                )
-              : null,
+            ),
+          ),
           body: StreamBuilder<List<Attendee>>(
             stream: _attendees,
             builder: (context, attSnap) {
@@ -126,7 +212,7 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
                       child: SafeArea(
                         bottom: false,
                         child: Padding(
-                          padding: const EdgeInsets.fromLTRB(8, 8, 20, 32),
+                          padding: const EdgeInsets.fromLTRB(8, 8, 8, 32),
                           child: Column(
                             children: [
                               Row(
@@ -149,6 +235,26 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
                                         fontWeight: FontWeight.w800,
                                       ),
                                     ),
+                                  ),
+                                  PopupMenuButton<String>(
+                                    icon: const Icon(
+                                      Icons.more_vert_rounded,
+                                      color: Colors.white,
+                                    ),
+                                    onSelected: (value) {
+                                      if (value == 'rename') _rename(session);
+                                      if (value == 'delete') _confirmDelete();
+                                    },
+                                    itemBuilder: (context) => const [
+                                      PopupMenuItem(
+                                        value: 'rename',
+                                        child: Text('Rename session'),
+                                      ),
+                                      PopupMenuItem(
+                                        value: 'delete',
+                                        child: Text('Delete session'),
+                                      ),
+                                    ],
                                   ),
                                 ],
                               ),
@@ -215,12 +321,46 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
                               const SizedBox(height: 16),
                               Text(
                                 session.isOpen
-                                    ? 'Students scan this to mark present'
+                                    ? 'Students scan this or type the code'
                                     : 'No more check-ins allowed',
                                 style: TextStyle(
                                   color: Colors.white.withValues(alpha: 0.9),
                                 ),
                               ),
+                              if (session.isOpen) ...[
+                                const SizedBox(height: 12),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 14,
+                                    vertical: 8,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: Colors.white.withValues(alpha: 0.2),
+                                    borderRadius: BorderRadius.circular(16),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      SelectableText(
+                                        session.id,
+                                        style: const TextStyle(
+                                          color: Colors.white,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      InkWell(
+                                        onTap: () => _copyCode(session.id),
+                                        child: const Icon(
+                                          Icons.copy_rounded,
+                                          color: Colors.white,
+                                          size: 18,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
                             ],
                           ),
                         ),
@@ -334,12 +474,29 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
                                       ),
                                     ),
                                     subtitle: Text('ID ${a.studentId}'),
-                                    trailing: Text(
-                                      formatTime(a.scannedAt),
-                                      style: TextStyle(
-                                        color: Colors.grey.shade600,
-                                        fontWeight: FontWeight.w600,
-                                      ),
+                                    trailing: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Text(
+                                          formatTime(a.scannedAt),
+                                          style: TextStyle(
+                                            color: Colors.grey.shade600,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                        IconButton(
+                                          tooltip: 'Remove',
+                                          onPressed: () =>
+                                              repository.removeAttendee(
+                                            widget.sessionId,
+                                            a.studentId,
+                                          ),
+                                          icon: Icon(
+                                            Icons.delete_outline_rounded,
+                                            color: Colors.grey.shade500,
+                                          ),
+                                        ),
+                                      ],
                                     ),
                                   ),
                                 ),
